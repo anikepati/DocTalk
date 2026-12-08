@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!-- Stand-in for the captured front end. The real one would come from the HAR. -->
+<html>
+<head><meta charset="utf-8"><title>Alert Queue</title></head>
+<body>
+  <h1>Alert Queue</h1>
+  <table id="alerts" border="1" cellpadding="6">
+    <thead><tr><th>ID</th><th>Customer</th><th>Risk</th><th>Status</th><th></th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <p id="msg"></p>
+  <script>
+    async function load() {
+      const res = await fetch('/api/alerts');
+      const rows = await res.json();
+      const tbody = document.querySelector('#alerts tbody');
+      tbody.innerHTML = '';
+      for (const a of rows) {
+        const tr = document.createElement('tr');
+        tr.innerHTML = `<td>${a.id}</td><td>${a.customer}</td><td>${a.riskScore}</td>
+          <td class="status">${a.status}</td>
+          <td>${a.status === 'OPEN' ? `<button data-id="${a.id}">Close as SAR</button>` : ''}</td>`;
+        tbody.appendChild(tr);
+      }
+      tbody.querySelectorAll('button').forEach(b => b.onclick = () => closeAlert(b.dataset.id));
+    }
+    async function closeAlert(id) {
+      const res = await fetch(`/api/alerts/${id}/close`, {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({disposition: 'SAR', comment: 'Structuring pattern'})
+      });
+      const a = await res.json();
+      document.getElementById('msg').textContent = `Alert ${a.id} is now ${a.status}`;
+      load();
+    }
+    load();
+  </script>
+</body>
+</html>

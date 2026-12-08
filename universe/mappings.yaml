@@ -1,0 +1,40 @@
+# Endpoint -> SQL mappings mined from captures (HAR + SQL + DB diff).
+# Bind names: path/query/body fields by name, persona fields as persona_<field>.
+
+- endpoint: GET /api/alerts
+  sql: |
+    SELECT a.alert_id, a.status, a.score, c.cust_name
+    FROM alerts a JOIN customers c ON c.cust_id = a.cust_id
+    ORDER BY a.score DESC
+  response:
+    many: true
+    body: {id: alert_id, status: status, riskScore: score, customer: cust_name}
+
+- endpoint: GET /api/alerts/{id}
+  sql: |
+    SELECT a.alert_id, a.status, a.score, c.cust_name, a.closed_by
+    FROM alerts a JOIN customers c ON c.cust_id = a.cust_id
+    WHERE a.alert_id = :id
+  response:
+    body: {id: alert_id, status: status, riskScore: score, customer: cust_name, closedBy: closed_by}
+    when_empty: {status: 404, body: {error: Alert not found}}
+
+- endpoint: POST /api/alerts/{id}/close
+  validate:
+    required: [disposition, comment]
+    enum: {disposition: [SAR, NO_SAR, FALSE_POSITIVE]}
+  sql:
+    - |
+      UPDATE alerts
+      SET status = CASE WHEN :disposition = 'SAR' THEN 'ESCALATED' ELSE 'CLOSED' END,
+          closed_by = :persona_user_id, closed_dt = CURRENT_TIMESTAMP
+      WHERE alert_id = :id
+    - |
+      INSERT INTO alert_audit (alert_id, action, actor, comment)
+      VALUES (:id, 'CLOSE', :persona_user_id, :comment)
+  side_effects:
+    - when: {field: disposition, equals: SAR}
+      channel: filing_queue
+      payload: [id, disposition]
+  response:
+    body_from: GET /api/alerts/{id}
