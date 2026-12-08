@@ -30,7 +30,8 @@
         body: JSON.stringify({disposition: 'SAR', comment: 'Structuring pattern'})
       });
       const a = await res.json();
-      document.getElementById('msg').textContent = `Alert ${a.id} is now ${a.status}`;
+      document.getElementById('msg').textContent =
+        res.ok ? `Alert ${a.id} is now ${a.status}` : `Not allowed: ${a.error}`;
       load();
     }
     load();

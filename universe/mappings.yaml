@@ -20,6 +20,7 @@
     when_empty: {status: 404, body: {error: Alert not found}}
 
 - endpoint: POST /api/alerts/{id}/close
+  allowed_roles: [AML_L2_ANALYST, AML_SUPERVISOR]   # entitlement observed per persona in UAT
   validate:
     required: [disposition, comment]
     enum: {disposition: [SAR, NO_SAR, FALSE_POSITIVE]}

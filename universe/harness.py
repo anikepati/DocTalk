@@ -7,6 +7,7 @@ call for the source engine's driver (oracledb / pyodbc / psycopg); the
 mappings use :named binds, which those drivers accept too.
 """
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -18,7 +19,12 @@ from playwright.sync_api import sync_playwright
 
 HERE = Path(__file__).parent
 APP_URL = "http://alerts.twin.local"          # never resolves; every request is intercepted
-PERSONA = {"user_id": "l2_analyst_01", "role": "AML_L2_ANALYST"}
+# Personas: same IDs/roles as the fake IdP and the subset DB's user/entitlement rows.
+PERSONAS = {
+    "l2": {"user_id": "l2_analyst_01", "role": "AML_L2_ANALYST"},
+    "l1": {"user_id": "l1_analyst_07", "role": "AML_L1_ANALYST"},
+}
+PERSONA = PERSONAS[os.environ.get("PERSONA", "l2")]
 
 
 # ---------- 1. Scenario setup: fresh DB clone + mappings ----------
@@ -64,6 +70,12 @@ class MappingEngine:
                   **{f"persona_{k}": v for k, v in self.persona.items()}}
         params = {k: int(v) if isinstance(v, str) and v.isdigit() else v
                   for k, v in params.items()}
+
+        allowed = mapping.get("allowed_roles")
+        if allowed and self.persona["role"] not in allowed:
+            self.log.append({"request": f"{method} {path}", "status": 403,
+                             "persona": self.persona["user_id"]})
+            return 403, {"error": f"Role {self.persona['role']} may not do this"}
 
         error = self.validate(mapping.get("validate", {}), body)
         if error:
@@ -159,24 +171,33 @@ def main():
             print("  ", " | ".join(row.split("\t")).strip())
 
         page.click("button[data-id='101']")             # the agent's action
-        page.wait_for_selector("text=Alert 101 is now ESCALATED")
-        page.wait_for_function(
-            "document.querySelector('#alerts tbody tr .status').textContent !== 'OPEN'")
-        print("\nUI message:", page.inner_text("#msg"))
+        page.wait_for_function("document.getElementById('msg').textContent !== ''")
+        page.wait_for_timeout(300)                      # let the list refresh
+        print(f"\nPersona {PERSONA['user_id']} ({PERSONA['role']}) clicked Close as SAR")
+        print("UI message:", page.inner_text("#msg"))
         browser.close()
 
     # Validation: DB state, audit trail, side effects
     alert = dict(conn.execute("SELECT status, closed_by FROM alerts WHERE alert_id=101").fetchone())
     audit = [dict(r) for r in conn.execute("SELECT alert_id, action, actor, comment FROM alert_audit")]
-    checks = {
-        "alert 101 escalated": alert["status"] == "ESCALATED",
-        "closed by persona": alert["closed_by"] == PERSONA["user_id"],
-        "one audit row": len(audit) == 1,
-        "filing message sent": engine.side_effects == [
-            {"channel": "filing_queue", "payload": {"id": 101, "disposition": "SAR"}}],
-        "other alerts untouched": conn.execute(
-            "SELECT COUNT(*) FROM alerts WHERE status='OPEN'").fetchone()[0] == 2,
-    }
+    open_count = conn.execute("SELECT COUNT(*) FROM alerts WHERE status='OPEN'").fetchone()[0]
+    if PERSONA["role"] in ("AML_L2_ANALYST", "AML_SUPERVISOR"):   # expected results per persona
+        checks = {
+            "alert 101 escalated": alert["status"] == "ESCALATED",
+            "closed by persona": alert["closed_by"] == PERSONA["user_id"],
+            "one audit row": len(audit) == 1,
+            "filing message sent": engine.side_effects == [
+                {"channel": "filing_queue", "payload": {"id": 101, "disposition": "SAR"}}],
+            "other alerts untouched": open_count == 2,
+        }
+    else:
+        checks = {
+            "request refused (403)": any(r["status"] == 403 for r in engine.log),
+            "alert 101 still open": alert["status"] == "OPEN",
+            "no audit row": audit == [],
+            "no filing message": engine.side_effects == [],
+            "nothing changed": open_count == 3,
+        }
     print("\nDB row:", alert, "\nAudit:", audit, "\nSide effects:", engine.side_effects)
     print("\nValidation:")
     for name, ok in checks.items():
